@@ -37,6 +37,8 @@ struct StageNames {
 constexpr StageNames stage_names[] = {
     {"frame age", "frame_age"},
     {"decode", "decode"},
+    {"arrival gap", "arrival_gap"},
+    {"present gap", "present_gap"},
     {"GPU frame", "gpu_frame"},
     {"upscaler GPU", "gpu_upscale"},
     {"render CPU", "render_cpu"},
@@ -109,6 +111,16 @@ void LatencyHud::noteRenderedFrame(quint64 arrival_us)
     rendered_arrival_us.store(arrival_us, std::memory_order_relaxed);
 }
 
+void LatencyHud::noteFrameArrival(quint64 arrival_us, quint64 decoded_us)
+{
+    if (arrival_us == 0 || decoded_us < arrival_us)
+        return;
+    addSample(Stage::Decode, static_cast<qint64>(decoded_us - arrival_us));
+    if (last_arrival_us > 0 && arrival_us > last_arrival_us)
+        addSample(Stage::ArrivalGap, static_cast<qint64>(arrival_us - last_arrival_us));
+    last_arrival_us = arrival_us;
+}
+
 void LatencyHud::addSample(Stage stage, qint64 delta_us)
 {
     if (delta_us < 0)
@@ -131,6 +143,9 @@ void LatencyHud::addLabeledSample(const char *label, qint64 delta_us)
             const quint64 now_us = chiaki_time_now_monotonic_us();
             if (now_us >= arrival_us)
                 addSample(Stage::FrameAge, static_cast<qint64>(now_us - arrival_us));
+            const quint64 previous_present_us = last_present_us.exchange(now_us, std::memory_order_relaxed);
+            if (previous_present_us > 0 && now_us > previous_present_us)
+                addSample(Stage::PresentGap, static_cast<qint64>(now_us - previous_present_us));
         }
     }
     for (const LabelRoute &route : label_routes) {
@@ -235,4 +250,6 @@ void LatencyHud::reset()
     window_start_us = 0;
     rendered_arrival_us.store(0, std::memory_order_relaxed);
     presented_arrival_us.store(0, std::memory_order_relaxed);
+    last_present_us.store(0, std::memory_order_relaxed);
+    last_arrival_us = 0;
 }
