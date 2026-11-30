@@ -1116,8 +1116,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         if (!frame.frame)
             return;
         if (frame.arrival_us > 0 && frame.decoded_us >= frame.arrival_us) {
-            LatencyHud::instance().addSample(LatencyHud::Stage::Decode,
-                                             static_cast<qint64>(frame.decoded_us - frame.arrival_us));
+            LatencyHud::instance().noteFrameArrival(frame.arrival_us, frame.decoded_us);
             LatencyHud::setFrameArrival(frame.frame, frame.arrival_us);
         }
         logDecoderDeliveryStats(static_cast<qint64>(chiaki_time_now_monotonic_us()), frames_lost, frame.recovered);

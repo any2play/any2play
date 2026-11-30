@@ -24,6 +24,8 @@ public:
     enum class Stage {
         FrameAge,    // encoded frame complete -> first present of its decoded frame returned
         Decode,      // encoded frame complete -> decoded frame pulled by the GUI
+        ArrivalGap,  // time between consecutive encoded frames reaching the decoder
+        PresentGap,  // time between first presents of consecutive frames (on-screen cadence)
         GpuFrame,    // sum of libplacebo pass GPU times for one rendered frame
         GpuUpscale,  // part of GpuFrame spent in upscaler user shaders
         RenderCpu,   // pl_render_image() call
@@ -50,6 +52,9 @@ public:
     // The frame a render is about to show; its age is sampled when the present
     // that shows it returns ("swap_call"), once per frame.
     void noteRenderedFrame(quint64 arrival_us);
+
+    // A decoded frame reached the GUI: samples decode time and the arrival gap.
+    void noteFrameArrival(quint64 arrival_us, quint64 decoded_us);
 
     void addSample(Stage stage, qint64 delta_us);
     // Routes upstream logLatencyStats() labels to stages; other labels are ignored.
@@ -86,6 +91,9 @@ private:
     // deferred swap thread).
     std::atomic<quint64> rendered_arrival_us{0};
     std::atomic<quint64> presented_arrival_us{0};
+    std::atomic<quint64> last_present_us{0};
+    // Frame-delivery thread only.
+    quint64 last_arrival_us = 0;
 };
 
 #endif // CHIAKI_LATENCYHUD_H
