@@ -5,6 +5,7 @@
 #include "chiaki/time.h"
 #include "streamsession.h"
 #include "latencyhud.h"
+#include "displayhdr.h"
 
 #include <qpa/qplatformnativeinterface.h>
 
@@ -3586,6 +3587,16 @@ QString QmlMainWindow::latencyHudText() const
     return latency_hud_text;
 }
 
+void QmlMainWindow::refreshDisplayHdrInfo()
+{
+    const DisplayHdrInfo info = queryDisplayHdr(static_cast<quintptr>(winId()));
+    display_hdr_state.store(info.known ? (info.hdr_enabled ? 1 : 0) : -1, std::memory_order_release);
+    display_max_luma.store(info.max_luminance, std::memory_order_release);
+    qCInfo(chiakiGui).nospace()
+        << "[any2play] display hdr=" << (info.known ? (info.hdr_enabled ? "on" : "off") : "unknown")
+        << " max_luminance=" << info.max_luminance << " min_luminance=" << info.min_luminance;
+}
+
 QString QmlMainWindow::describePlaceboDiscardReason(qint64 now_us) const
 {
     const qint64 swap_return_us = last_swap_return_us.loadAcquire();
@@ -5163,6 +5174,8 @@ renderer_backend_ready:
         startup_warmup_preserve_next_session_change = false;
         session = s;
         stream_session_active.storeRelease(s ? 1 : 0);
+        if (s)
+            refreshDisplayHdrInfo();
         startup_video_visible_generation.fetchAndAddRelaxed(1);
         grab_input = 0;
         if (session)
@@ -7215,6 +7228,21 @@ void QmlMainWindow::render()
     if (target_csp.hdr.max_luma <= 0.0f) {
         target_csp.hdr.max_luma = 0.0f;
         target_csp.hdr.min_luma = 0.0f;
+    }
+
+    // Any2Play: drivers can offer an HDR10 surface while the OS shows the monitor
+    // in SDR, and hinting an HDR stream then puts PQ on an SDR display (blown-out
+    // highlights). Ask for SDR instead so libplacebo tone-maps the stream itself.
+    // In HDR mode, aim at the monitor's reported peak unless the user set one.
+    const int display_hdr = display_hdr_state.load(std::memory_order_acquire);
+    if (display_hdr == 0 && pl_color_space_is_hdr(&hint)) {
+        hint.primaries = PL_COLOR_PRIM_BT_709;
+        hint.transfer = PL_COLOR_TRC_SRGB;
+        hint.hdr = pl_hdr_metadata{};
+    } else if (display_hdr == 1 && !target_peak) {
+        const float display_peak = display_max_luma.load(std::memory_order_acquire);
+        if (display_peak > 0.0f)
+            hint.hdr.max_luma = display_peak;
     }
 
     if(target_trc)

@@ -46,6 +46,8 @@ set(SOURCE_FILES
 	src/qmlmainwindow.cpp
 	include/latencyhud.h
 	src/latencyhud.cpp
+	include/displayhdr.h
+	src/displayhdr.cpp
 	include/qmlbackend.h
 	src/qmlbackend.cpp
 	include/qmlcontroller.h
@@ -107,6 +109,9 @@ if(CHIAKI_ENABLE_CLI)
 endif()
 
 target_link_libraries(chiaki Qt::Core Qt::Gui Qt::GuiPrivate Qt::Concurrent Qt::Svg Qt::Qml Qt::Quick Qt::Widgets)
+if(WIN32)
+	target_link_libraries(chiaki dxgi)
+endif()
 if (${Qt6DBus_FOUND} AND NOT WIN32)
 	target_link_libraries(chiaki Qt::DBus)
 if (NOT APPLE)

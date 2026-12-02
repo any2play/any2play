@@ -205,6 +205,7 @@ private:
     void scheduleBufferedUpdate(UpdateRequestReason reason);
     void updateStatsOverlayGeometry();
     QRect launcherGeometry() const;
+    void refreshDisplayHdrInfo();
     bool statsOverlayActive() const { return stats_overlay_visible; }
     void armQuickNeedSync(const char *reason);
     void scheduleRenderIfBacklog(UpdateRequestReason reason = UpdateRequestReason::PendingFrame);
@@ -330,6 +331,10 @@ private:
     mutable QMutex pending_frame_age_mutex;
     QString latency_hud_text;
     mutable QMutex latency_hud_mutex;
+    // Any2Play: the OS display mode of the monitor showing the stream, refreshed
+    // when a session starts. -1 unknown, 0 SDR, 1 HDR.
+    std::atomic<int> display_hdr_state{-1};
+    std::atomic<float> display_max_luma{0.0f};
     bool startup_warmup_preserve_next_session_change = false;
 
     pl_cache placebo_cache = {};
