@@ -4,6 +4,15 @@
 #include <libavcodec/avcodec.h>
 #include <libavutil/pixdesc.h>
 #include <math.h>
+#include <stdint.h>
+
+// Any2Play: attached to each packet as opaque_ref and copied to its decoded
+// frame by AV_CODEC_FLAG_COPY_OPAQUE.
+typedef struct chiaki_ffmpeg_packet_info_t
+{
+	uint64_t arrival_us;
+	uint32_t encoded_size;
+} ChiakiFfmpegPacketInfo;
 
 static enum AVCodecID chiaki_codec_av_codec_id(ChiakiCodec codec)
 {
@@ -106,7 +115,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_ffmpeg_decoder_init(ChiakiFfmpegDecoder *de
 	decoder->codec_context->pkt_timebase = decoder->synthetic_time_base;
 	decoder->codec_context->time_base = decoder->synthetic_time_base;
 #ifdef AV_CODEC_FLAG_COPY_OPAQUE
-	// Any2Play: hand each packet's arrival time (packet->opaque) to its frame.
+	// Any2Play: hand each packet's ChiakiFfmpegPacketInfo (opaque_ref) to its frame.
 	decoder->codec_context->flags |= AV_CODEC_FLAG_COPY_OPAQUE;
 #endif
 
@@ -202,7 +211,13 @@ CHIAKI_EXPORT bool chiaki_ffmpeg_decoder_video_sample_cb(uint8_t *buf, size_t bu
 	packet->time_base = decoder->synthetic_time_base;
 #endif
 #ifdef AV_CODEC_FLAG_COPY_OPAQUE
-	packet->opaque = (void *)(uintptr_t)arrival_us;
+	packet->opaque_ref = av_buffer_allocz(sizeof(ChiakiFfmpegPacketInfo));
+	if(packet->opaque_ref)
+	{
+		ChiakiFfmpegPacketInfo *info = (ChiakiFfmpegPacketInfo *)packet->opaque_ref->data;
+		info->arrival_us = arrival_us;
+		info->encoded_size = buf_size > UINT32_MAX ? UINT32_MAX : (uint32_t)buf_size;
+	}
 #endif
 	decoder->synthetic_packet_pts += synthetic_duration_pts;
 	int r;
@@ -301,7 +316,12 @@ CHIAKI_EXPORT ChiakiFfmpegFrame chiaki_ffmpeg_decoder_pull_frame(ChiakiFfmpegDec
 	if(frame)
 	{
 #ifdef AV_CODEC_FLAG_COPY_OPAQUE
-		frame_plus_stats.arrival_us = (uint64_t)(uintptr_t)frame->opaque;
+		if(frame->opaque_ref && frame->opaque_ref->size >= sizeof(ChiakiFfmpegPacketInfo))
+		{
+			const ChiakiFfmpegPacketInfo *info = (const ChiakiFfmpegPacketInfo *)frame->opaque_ref->data;
+			frame_plus_stats.arrival_us = info->arrival_us;
+			frame_plus_stats.encoded_size = info->encoded_size;
+		}
 #endif
 		chiaki_ffmpeg_frame_get_timing(
 			frame,

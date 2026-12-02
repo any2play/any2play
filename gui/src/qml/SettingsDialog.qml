@@ -828,6 +828,46 @@ DialogView {
 
                     Label {
                         Layout.alignment: Qt.AlignRight
+                        text: qsTr("VRR Pacing:")
+                    }
+
+                    C.CheckBox {
+                        enabled: Chiaki.settings.directFrameMapping
+                        checked: Chiaki.settings.vrrPacing
+                        onToggled: Chiaki.settings.vrrPacing = checked
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 500
+                        ToolTip.text: qsTr("Shows stream frames at a steady cadence for FreeSync/G-Sync displays, holding a frame by at most 4 ms. Needs Direct Mapping; applies to the next stream.")
+                    }
+
+                    Label {
+                        Layout.alignment: Qt.AlignRight
+                        text: qsTr("(Unchecked)")
+                    }
+
+                    Label {
+                        Layout.alignment: Qt.AlignRight
+                        text: qsTr("Frame Generation:")
+                    }
+
+                    C.ComboBox {
+                        Layout.preferredWidth: 400
+                        model: [qsTr("Off"), qsTr("x2 Blend (experimental)")]
+                        enabled: Chiaki.settings.directFrameMapping
+                        currentIndex: Chiaki.settings.frameGeneration
+                        onActivated: index => Chiaki.settings.frameGeneration = index
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 500
+                        ToolTip.text: qsTr("Shows a blended in-between frame before each new frame and skips frames the console repeats (a 30 fps game in a 60 fps stream). Adds about half a frame of latency. Needs Direct Mapping; applies to the next stream.")
+                    }
+
+                    Label {
+                        Layout.alignment: Qt.AlignRight
+                        text: qsTr("(Off)")
+                    }
+
+                    Label {
+                        Layout.alignment: Qt.AlignRight
                         text: qsTr("Renderer Backend:")
                     }
 

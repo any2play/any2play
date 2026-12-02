@@ -58,6 +58,13 @@ public:
     // A decoded frame reached the GUI: samples decode time and the arrival gap.
     void noteFrameArrival(quint64 arrival_us, quint64 decoded_us);
 
+    // Expected time between new frames on screen when it differs from the
+    // arrival gap (frame generation skips repeated frames); 0 uses the arrival gap.
+    void setExpectedFrameInterval(qint64 interval_us)
+    {
+        expected_frame_interval_us.store(interval_us, std::memory_order_relaxed);
+    }
+
     void addSample(Stage stage, qint64 delta_us);
     // Routes upstream logLatencyStats() labels to stages; other labels are ignored.
     void addLabeledSample(const char *label, qint64 delta_us);
@@ -85,7 +92,7 @@ public:
 
 private:
     static Summary summarize(QVector<qint64> &samples_us);
-    void logHitch(qint64 present_gap_us, qint64 frame_age_us);
+    void logHitch(qint64 present_gap_us, qint64 expected_us, qint64 frame_age_us);
 
     QMutex mutex;
     std::array<QVector<qint64>, static_cast<size_t>(Stage::Count)> samples;
@@ -105,6 +112,7 @@ private:
     quint64 last_arrival_us = 0;
     // Smoothed arrival gap, the expected frame interval for hitch detection.
     std::atomic<qint64> arrival_gap_ema_us{0};
+    std::atomic<qint64> expected_frame_interval_us{0};
     // Latest sample of each stage, reported with a hitch.
     std::array<std::atomic<qint64>, static_cast<size_t>(Stage::Count)> last_sample_us{};
 };

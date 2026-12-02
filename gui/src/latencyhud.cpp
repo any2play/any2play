@@ -165,15 +165,17 @@ void LatencyHud::addLabeledSample(const char *label, qint64 delta_us)
             if (previous_present_us > 0 && now_us > previous_present_us) {
                 const qint64 present_gap_us = static_cast<qint64>(now_us - previous_present_us);
                 addSample(Stage::PresentGap, present_gap_us);
-                const qint64 expected_us = arrival_gap_ema_us.load(std::memory_order_relaxed);
+                const qint64 override_us = expected_frame_interval_us.load(std::memory_order_relaxed);
+                const qint64 expected_us = override_us > 0 ? override_us
+                                                           : arrival_gap_ema_us.load(std::memory_order_relaxed);
                 if (expected_us > 0 && present_gap_us > expected_us * 7 / 4)
-                    logHitch(present_gap_us, frame_age_us);
+                    logHitch(present_gap_us, expected_us, frame_age_us);
             }
         }
     }
 }
 
-void LatencyHud::logHitch(qint64 present_gap_us, qint64 frame_age_us)
+void LatencyHud::logHitch(qint64 present_gap_us, qint64 expected_us, qint64 frame_age_us)
 {
     // A frame stayed on screen for more than ~1.75 expected intervals. Report the
     // latest sample of every stage: a normal arrival gap with a long frame age
@@ -185,7 +187,7 @@ void LatencyHud::logHitch(qint64 present_gap_us, qint64 frame_age_us)
         "[any2play] hitch present_gap=%1 expected=%2 frame_age=%3 arrival_gap=%4 decode=%5 "
         "render_cpu=%6 acquire_wait=%7 submit=%8 present=%9 gpu_frame=%10 handoff=%11 render_wait=%12 (ms)")
         .arg(present_gap_us / 1000.0, 0, 'f', 1)
-        .arg(arrival_gap_ema_us.load(std::memory_order_relaxed) / 1000.0, 0, 'f', 1)
+        .arg(expected_us / 1000.0, 0, 'f', 1)
         .arg(frame_age_us / 1000.0, 0, 'f', 1)
         .arg(last_ms(Stage::ArrivalGap), 0, 'f', 1)
         .arg(last_ms(Stage::Decode), 0, 'f', 1)
@@ -297,5 +299,6 @@ void LatencyHud::reset()
     rendered_arrival_us.store(0, std::memory_order_relaxed);
     presented_arrival_us.store(0, std::memory_order_relaxed);
     last_present_us.store(0, std::memory_order_relaxed);
+    expected_frame_interval_us.store(0, std::memory_order_relaxed);
     last_arrival_us = 0;
 }

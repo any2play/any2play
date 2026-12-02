@@ -270,6 +270,13 @@ class Settings : public QObject
 		bool GetPerformanceOverlay() const		{ return settings.value("settings/performance_overlay", false).toBool(); }
 		void SetPerformanceOverlay(bool enabled)	{ settings.setValue("settings/performance_overlay", enabled); }
 
+		// Any2Play: direct-mapping presentation modes, read when a stream starts.
+		bool GetVrrPacing() const				{ return settings.value("settings/any2play_vrr_pacing", false).toBool(); }
+		void SetVrrPacing(bool enabled)			{ settings.setValue("settings/any2play_vrr_pacing", enabled); }
+		// 0 off, 1 x2 (blended intermediate frames, experimental)
+		int GetFrameGeneration() const			{ return settings.value("settings/any2play_frame_gen", 0).toInt(); }
+		void SetFrameGeneration(int mode)		{ settings.setValue("settings/any2play_frame_gen", mode); }
+
 		RumbleHapticsIntensity GetRumbleHapticsIntensity() const;
 		void SetRumbleHapticsIntensity(RumbleHapticsIntensity intensity);
 

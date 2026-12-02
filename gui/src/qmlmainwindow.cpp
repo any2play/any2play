@@ -2597,6 +2597,9 @@ QmlMainWindow::~QmlMainWindow()
         stats_overlay_widget = nullptr;
     }
 
+    // Stop the pacer thread first so it cannot request renders during teardown.
+    frame_pacer.reset();
+
     drainRenderThread();
 
     if (buffered_pace_thread) {
@@ -2648,9 +2651,12 @@ QmlMainWindow::~QmlMainWindow()
 
     if (pl_gpu gpu = placeboGpu()) {
         pl_unmap_avframe(gpu, &direct_frame);
+        pl_unmap_avframe(gpu, &prev_direct_frame);
         if (quick_tex)
             pl_tex_destroy(gpu, &quick_tex);
         for (auto &tex : placebo_tex)
+            pl_tex_destroy(gpu, &tex);
+        for (auto &tex : placebo_tex_alt)
             pl_tex_destroy(gpu, &tex);
         if (render_backend == RenderBackend::Vulkan && quick_sem)
             pl_vulkan_sem_destroy(gpu, &quick_sem);
@@ -3063,6 +3069,15 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
         return;
 
     if (bypass_frame_queue) {
+        const bool pacing = frame_pacer && frame_pacing_active.load(std::memory_order_acquire);
+        const bool frame_gen = pacing && frame_gen_active.load(std::memory_order_acquire);
+        // Any2Play: a repeated frame (the game runs below the stream rate) would
+        // put a still image between the blend's two frames; skip it.
+        if (frame_gen && !startup_warmup_frame_active && frame_pacer->isRepeatedFrame(frame.encoded_size)) {
+            av_frame_free(&frame.frame);
+            repeated_frames_skipped.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
         {
             QMutexLocker locker(&direct_frame_mutex);
             if (direct_pending_frame) {
@@ -3074,7 +3089,13 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
         }
         if (!startup_warmup_frame_active)
             startup_first_real_frame_queued_pending_visibility.storeRelease(1);
-        scheduleUpdate(false, UpdateRequestReason::PendingFrame);
+        if (pacing) {
+            frame_pacer->frameReady();
+            if (frame_gen)
+                LatencyHud::instance().setExpectedFrameInterval(frame_pacer->intervalUs());
+        } else {
+            scheduleUpdate(false, UpdateRequestReason::PendingFrame);
+        }
         return;
     }
 
@@ -3636,9 +3657,28 @@ QString QmlMainWindow::composePerfOverlayText(const LatencyHud::Snapshot &snapsh
     QStringList lines;
     lines << QStringLiteral("Any2Play    %1x%2 -> %3x%4  %5")
         .arg(source_w).arg(source_h).arg(output_w).arg(output_h).arg(upscaler);
-    lines << QStringLiteral("fps         stream %1   display %2")
-        .arg(per_second(Stage::ArrivalGap), 0, 'f', 1).arg(per_second(Stage::PresentGap), 0, 'f', 1);
-    lines << QStringLiteral("frame time  %1 ms avg   %2 ms p99").arg(avg(Stage::PresentGap), p99(Stage::PresentGap));
+    // stream: frames received; new: distinct frames shown; output: every present
+    // (generated frames and UI redraws included).
+    lines << QStringLiteral("fps         stream %1   new %2   output %3")
+        .arg(per_second(Stage::ArrivalGap), 0, 'f', 1)
+        .arg(per_second(Stage::PresentGap), 0, 'f', 1)
+        .arg(per_second(Stage::Present), 0, 'f', 1);
+    lines << QStringLiteral("frame time  %1 ms avg   %2 ms p99  (new frames)").arg(avg(Stage::PresentGap), p99(Stage::PresentGap));
+    const bool pacing = frame_pacing_active.load(std::memory_order_acquire);
+    const bool frame_gen = frame_gen_active.load(std::memory_order_acquire);
+    const int generated = frames_generated.exchange(0, std::memory_order_relaxed);
+    const int repeats = repeated_frames_skipped.exchange(0, std::memory_order_relaxed);
+    if (frame_gen) {
+        lines << QStringLiteral("frame gen   x2 blend   generated %1/s   repeats skipped %2/s")
+            .arg(generated / window_s, 0, 'f', 1)
+            .arg(repeats / window_s, 0, 'f', 1);
+        qCInfo(chiakiGui).noquote() << QStringLiteral(
+            "[any2play] frame_gen generated_per_s=%1 repeats_skipped_per_s=%2 new_fps=%3 output_fps=%4")
+            .arg(generated / window_s, 0, 'f', 1)
+            .arg(repeats / window_s, 0, 'f', 1)
+            .arg(per_second(Stage::PresentGap), 0, 'f', 1)
+            .arg(per_second(Stage::Present), 0, 'f', 1);
+    }
     lines << QStringLiteral("latency     %1 ms avg   %2 ms p99  (arrival -> screen)")
         .arg(avg(Stage::FrameAge), p99(Stage::FrameAge));
     lines << QStringLiteral("pipeline    decode %1 | handoff %2 | render wait %3 | render %4 | present %5 ms")
@@ -3651,12 +3691,34 @@ QString QmlMainWindow::composePerfOverlayText(const LatencyHud::Snapshot &snapsh
             .arg(session->GetFramesLost())
             .arg(droppedFrames());
     }
-    lines << QStringLiteral("mode        %1 | V-Sync %2 | %3")
-        .arg(settings && settings->GetDirectFrameMapping() ? QStringLiteral("Direct") : QStringLiteral("Frame Queue"))
+    lines << QStringLiteral("mode        %1%2 | V-Sync %3 | %4")
+        .arg(bypass_frame_queue ? QStringLiteral("Direct") : QStringLiteral("Frame Queue"))
+        .arg(pacing ? QStringLiteral(" + VRR pacing") : QString())
         .arg(present_vsync_enabled ? QStringLiteral("on") : QStringLiteral("off"))
         .arg(color);
     lines << QStringLiteral("Ctrl+P hides this panel");
     return lines.join(QLatin1Char('\n'));
+}
+
+void QmlMainWindow::configureFramePacing(bool session_active)
+{
+    if (!frame_pacer)
+        return;
+    const bool direct = session_active && bypass_frame_queue && settings;
+    const bool vrr = direct && settings->GetVrrPacing();
+    const bool frame_gen = direct && settings->GetFrameGeneration() > 0;
+    frame_pacer->configure(vrr, frame_gen);
+    frame_gen_active.store(frame_gen, std::memory_order_release);
+    frame_pacing_active.store(vrr || frame_gen, std::memory_order_release);
+    paced_request.store(PacedNone, std::memory_order_release);
+    frames_generated.store(0, std::memory_order_relaxed);
+    repeated_frames_skipped.store(0, std::memory_order_relaxed);
+    LatencyHud::instance().setExpectedFrameInterval(0);
+    if (session_active) {
+        qCInfo(chiakiGui).nospace()
+            << "[any2play] presentation direct=" << bypass_frame_queue << " vrr_pacing=" << vrr
+            << " frame_gen=" << (frame_gen ? "x2-blend" : "off");
+    }
 }
 
 void QmlMainWindow::refreshDisplayHdrInfo()
@@ -4742,6 +4804,9 @@ bool QmlMainWindow::pendingFrameOverflowEnabled() const
 bool QmlMainWindow::hasBufferedWork()
 {
     if (bypass_frame_queue) {
+        // Any2Play: with pacing the pacer decides when a pending frame is shown.
+        if (frame_pacing_active.load(std::memory_order_acquire))
+            return false;
         QMutexLocker locker(&direct_frame_mutex);
         return direct_pending_frame != nullptr;
     }
@@ -4933,6 +4998,11 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
 {
     bypass_frame_queue = settings->GetDirectFrameMapping();
     perf_overlay_enabled.store(settings->GetPerformanceOverlay(), std::memory_order_relaxed);
+    frame_pacer = std::make_unique<FramePacer>([this](FramePacer::Phase phase) {
+        paced_request.store(phase == FramePacer::Phase::Intermediate ? PacedIntermediate : PacedReal,
+                            std::memory_order_release);
+        scheduleUpdate(true, UpdateRequestReason::PendingFrame);
+    });
     render_backend = settings->GetRenderBackend();
     setSurfaceType(render_backend == RenderBackend::Vulkan ? QWindow::VulkanSurface : QWindow::OpenGLSurface);
     qparams = {};
@@ -5249,6 +5319,7 @@ renderer_backend_ready:
         stream_session_active.storeRelease(s ? 1 : 0);
         if (s)
             refreshDisplayHdrInfo();
+        configureFramePacing(s != nullptr);
         startup_video_visible_generation.fetchAndAddRelaxed(1);
         grab_input = 0;
         if (session)
@@ -6823,26 +6894,52 @@ void QmlMainWindow::render()
     const qint64 queue_update_begin_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
     int queue_depth_before_update = -1;
     struct pl_frame direct_render_frame = {};
-    const struct pl_frame *direct_frames[] = { &direct_render_frame };
-    const float direct_timestamps[] = { 0.0f };
+    struct pl_frame direct_prev_render_frame = {};
+    const struct pl_frame *direct_frames[2] = { &direct_render_frame, nullptr };
+    float direct_timestamps[2] = { 0.0f, 0.0f };
+    uint64_t direct_signatures[2] = { 0, 0 };
+    // Any2Play: with frame generation direct frames go through
+    // pl_render_image_mix, whose cache upscales each frame once for both the
+    // blended (Intermediate) and the plain (Real) render.
+    bool direct_use_mix = false;
+    bool direct_intermediate = false;
     if (bypass_frame_queue) {
+        const bool pacing = frame_pacing_active.load(std::memory_order_acquire);
+        const bool frame_gen = pacing && frame_gen_active.load(std::memory_order_acquire);
+        const int request = pacing ? paced_request.exchange(PacedNone, std::memory_order_acq_rel) : PacedNone;
         AVFrame *incoming = nullptr;
         bool reset_direct_frame = false;
         {
             QMutexLocker locker(&direct_frame_mutex);
-            std::swap(incoming, direct_pending_frame);
+            // With pacing, renders the pacer did not ask for (UI, resize) keep
+            // showing the current frame and leave the pending one to its time.
+            if (!pacing || request != PacedNone)
+                std::swap(incoming, direct_pending_frame);
             reset_direct_frame = direct_frame_reset.fetchAndStoreRelaxed(0) != 0;
         }
+        const bool took_frame = incoming != nullptr;
         if (reset_direct_frame) {
             pl_unmap_avframe(placeboGpu(), &direct_frame);
             direct_frame = {};
+            pl_unmap_avframe(placeboGpu(), &prev_direct_frame);
+            prev_direct_frame = {};
+            paced_phase = PacedReal;
         }
         if (incoming) {
             const qint64 handoff_us = direct_frame_handoff_us.load(std::memory_order_acquire);
             const qint64 taken_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
             if (handoff_us > 0 && taken_us >= handoff_us)
                 LatencyHud::instance().addSample(LatencyHud::Stage::RenderWait, taken_us - handoff_us);
-            pl_unmap_avframe(placeboGpu(), &direct_frame);
+            if (frame_gen) {
+                // Keep the shown frame for the blend. Its textures move to the
+                // alternate set so mapping the new frame cannot replace them.
+                pl_unmap_avframe(placeboGpu(), &prev_direct_frame);
+                prev_direct_frame = direct_frame;
+                prev_direct_frame_signature = direct_frame_signature;
+                std::swap(placebo_tex, placebo_tex_alt);
+            } else {
+                pl_unmap_avframe(placeboGpu(), &direct_frame);
+            }
             direct_frame = {};
             pl_avframe_params avparams = {};
             avparams.frame = incoming;
@@ -6854,13 +6951,38 @@ void QmlMainWindow::render()
                 if (backend && backend->zeroCopy())
                     backend->disableZeroCopy();
             }
+            direct_frame_signature = next_direct_frame_signature++;
             av_frame_free(&incoming);
         }
+        // A blend needs the frame it fades into to be new in this render;
+        // renders in between (UI) keep showing whatever the last phase was.
+        if (request != PacedNone)
+            paced_phase = request == PacedIntermediate && took_frame ? PacedIntermediate : PacedReal;
         direct_render_frame = direct_frame;
         frame_mix = {};
         frame_mix.num_frames = direct_frame.num_planes > 0 ? 1 : 0;
         frame_mix.frames = direct_frames;
         frame_mix.timestamps = direct_timestamps;
+        frame_mix.signatures = direct_signatures;
+        frame_mix.vsync_duration = 1.0f;
+        direct_signatures[0] = direct_frame_signature;
+        if (frame_gen) {
+            direct_use_mix = frame_mix.num_frames > 0;
+            if (paced_phase == PacedIntermediate && frame_mix.num_frames == 1 && prev_direct_frame.num_planes > 0) {
+                // Halfway between the previous and the new frame: equal weights
+                // under the linear frame mixer.
+                direct_prev_render_frame = prev_direct_frame;
+                direct_frames[0] = &direct_prev_render_frame;
+                direct_frames[1] = &direct_render_frame;
+                direct_timestamps[0] = -0.5f;
+                direct_timestamps[1] = 0.5f;
+                direct_signatures[0] = prev_direct_frame_signature;
+                direct_signatures[1] = direct_frame_signature;
+                frame_mix.num_frames = 2;
+                frame_mix.vsync_duration = 0.5f;
+                direct_intermediate = true;
+            }
+        }
         queue_status = PL_QUEUE_OK;
         queue_depth_before_update = 0;
     } else {
@@ -7651,9 +7773,13 @@ void QmlMainWindow::render()
         logLatencyStats("render_prep", render_call_begin_us - render_entry_us_local);
     if (render_call_begin_us >= render_setup_begin_us)
         logRenderSetupStats(render_call_begin_us, render_call_begin_us - render_setup_begin_us);
+    // A blended frame reports the previous frame, already presented, so frame
+    // age is sampled when the new frame is shown on its own.
     LatencyHud::instance().noteRenderedFrame(displayed_frame_arrival_us(frame_mix));
     LatencyHud::instance().beginRender();
-    if (!(bypass_frame_queue
+    if (direct_use_mix)
+        params.frame_mixer = pl_find_filter_config("linear", PL_FILTER_FRAME_MIXING);
+    if (!(bypass_frame_queue && !direct_use_mix
         ? pl_render_image(placebo_renderer, &direct_render_frame, &target_frame, &params)
         : pl_render_image_mix(placebo_renderer, &frame_mix, &target_frame, &params)))
     {
@@ -7670,6 +7796,8 @@ void QmlMainWindow::render()
             if (render_entry_us_local > 0 && render_after_us >= render_entry_us_local)
                 logLatencyStats("render_work", render_after_us - render_entry_us_local);
         }
+        if (direct_intermediate)
+            frames_generated.fetch_add(1, std::memory_order_relaxed);
         LatencyHud &latency_hud = LatencyHud::instance();
         latency_hud.endRender();
         QString hud_text;

@@ -989,6 +989,32 @@ void QmlSettings::setDirectFrameMapping(bool enabled)
     emit directFrameMappingChanged();
 }
 
+bool QmlSettings::vrrPacing() const
+{
+    return settings->GetVrrPacing();
+}
+
+void QmlSettings::setVrrPacing(bool enabled)
+{
+    if (enabled == settings->GetVrrPacing())
+        return;
+    settings->SetVrrPacing(enabled);
+    emit vrrPacingChanged();
+}
+
+int QmlSettings::frameGeneration() const
+{
+    return settings->GetFrameGeneration();
+}
+
+void QmlSettings::setFrameGeneration(int mode)
+{
+    if (mode == settings->GetFrameGeneration())
+        return;
+    settings->SetFrameGeneration(mode);
+    emit frameGenerationChanged();
+}
+
 void QmlSettings::setPlaceboFrameMixer(int mixer)
 {
     settings->SetPlaceboFrameMixer(static_cast<PlaceboFrameMixer>(mixer));
@@ -1969,6 +1995,8 @@ void QmlSettings::refreshAllKeys()
 void QmlSettings::refreshAllPlaceboKeys()
 {
     emit directFrameMappingChanged();
+    emit vrrPacingChanged();
+    emit frameGenerationChanged();
     emit placeboUpscalerChanged();
     emit placeboPlaneUpscalerChanged();
     emit placeboDownscalerChanged();

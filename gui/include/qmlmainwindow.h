@@ -4,6 +4,7 @@
 #include "settings.h"
 #include "latencyhud.h"
 #include "perfoverlay.h"
+#include "framepacer.h"
 
 #include <QMutex>
 #include <QAtomicInteger>
@@ -12,6 +13,7 @@
 #include <QLoggingCategory>
 #include <deque>
 #include <atomic>
+#include <memory>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -212,6 +214,7 @@ private:
     void updateStatsOverlayGeometry();
     QRect launcherGeometry() const;
     void refreshDisplayHdrInfo();
+    void configureFramePacing(bool session_active);
     QString composePerfOverlayText(const LatencyHud::Snapshot &snapshot, const struct pl_frame *source,
                                    const struct pl_swapchain_frame &output, const struct pl_hook *upscale_hook) const;
     bool statsOverlayActive() const { return stats_overlay_visible; }
@@ -349,6 +352,23 @@ private:
     std::atomic<qint64> direct_frame_handoff_us{0};
     PerfOverlay perf_overlay;          // render thread only
     QString perf_overlay_text;         // render thread only
+    // Any2Play: VRR pacing and frame generation for direct mapping, configured
+    // when a stream starts. The pacer decides when a pending frame is shown and
+    // whether a render shows it blended with the previous one (Intermediate).
+    std::unique_ptr<FramePacer> frame_pacer;          // GUI thread
+    std::atomic<bool> frame_pacing_active{false};
+    std::atomic<bool> frame_gen_active{false};
+    enum PacedRequest : int { PacedNone = 0, PacedReal = 1, PacedIntermediate = 2 };
+    std::atomic<int> paced_request{PacedNone};
+    mutable std::atomic<int> frames_generated{0};        // since the last panel update
+    mutable std::atomic<int> repeated_frames_skipped{0}; // since the last panel update
+    // Render thread only: the phase last shown, and the previous frame kept
+    // mapped (in placebo_tex_alt) for the blend, with per-frame mix signatures.
+    int paced_phase = PacedReal;
+    struct pl_frame prev_direct_frame = {};
+    uint64_t direct_frame_signature = 0;
+    uint64_t prev_direct_frame_signature = 0;
+    uint64_t next_direct_frame_signature = 1;
     bool startup_warmup_preserve_next_session_change = false;
 
     pl_cache placebo_cache = {};
@@ -360,6 +380,7 @@ private:
     pl_renderer placebo_renderer = {};
     pl_queue placebo_queue = {};
     std::array<pl_tex, 8> placebo_tex{};
+    std::array<pl_tex, 8> placebo_tex_alt{}; // Any2Play: backs prev_direct_frame
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     int vk_decode_queue_index = -1;
     QSize swapchain_size;

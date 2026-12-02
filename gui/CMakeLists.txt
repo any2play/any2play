@@ -50,6 +50,8 @@ set(SOURCE_FILES
 	src/displayhdr.cpp
 	include/perfoverlay.h
 	src/perfoverlay.cpp
+	include/framepacer.h
+	src/framepacer.cpp
 	include/qmlbackend.h
 	src/qmlbackend.cpp
 	include/qmlcontroller.h

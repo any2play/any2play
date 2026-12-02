@@ -27,9 +27,11 @@ struct chiaki_ffmpeg_frame_t
 	double duration;
 	bool recovered;
 	// Any2Play: chiaki_time_now_monotonic_us() when the encoded frame reached the
-	// decoder (0 if unknown) and when the decoded frame was pulled.
+	// decoder (0 if unknown) and when the decoded frame was pulled, plus the size
+	// of the encoded frame (0 if unknown; repeated frames encode to a few bytes).
 	uint64_t arrival_us;
 	uint64_t decoded_us;
+	uint32_t encoded_size;
 };
 
 struct chiaki_ffmpeg_decoder_t
