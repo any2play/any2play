@@ -24,6 +24,8 @@ public:
     enum class Stage {
         FrameAge,    // encoded frame complete -> first present of its decoded frame returned
         Decode,      // encoded frame complete -> decoded frame pulled by the GUI
+        Handoff,     // decoded frame prepared -> received by the window (GUI thread)
+        RenderWait,  // received by the window -> taken by a render (direct mapping)
         ArrivalGap,  // time between consecutive encoded frames reaching the decoder
         PresentGap,  // time between first presents of consecutive frames (on-screen cadence)
         GpuFrame,    // sum of libplacebo pass GPU times for one rendered frame

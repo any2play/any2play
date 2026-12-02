@@ -3049,6 +3049,7 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
     const qint64 present_entry_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
     if (decoder_delivery_us > 0 && present_entry_us >= decoder_delivery_us) {
         const qint64 gui_handoff_us = present_entry_us - decoder_delivery_us;
+        LatencyHud::instance().addSample(LatencyHud::Stage::Handoff, gui_handoff_us);
         if (gui_handoff_us >= 12000) {
             CHIAKI_NOISY_DEBUG().nospace()
                 << "[decode] gui_handoff_outlier_us=" << gui_handoff_us
@@ -3069,6 +3070,7 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
                 dropped_frames_current.fetchAndAddRelaxed(1);
             }
             direct_pending_frame = frame.frame;
+            direct_frame_handoff_us.store(present_entry_us, std::memory_order_release);
         }
         if (!startup_warmup_frame_active)
             startup_first_real_frame_queued_pending_visibility.storeRelease(1);
@@ -3639,8 +3641,9 @@ QString QmlMainWindow::composePerfOverlayText(const LatencyHud::Snapshot &snapsh
     lines << QStringLiteral("frame time  %1 ms avg   %2 ms p99").arg(avg(Stage::PresentGap), p99(Stage::PresentGap));
     lines << QStringLiteral("latency     %1 ms avg   %2 ms p99  (arrival -> screen)")
         .arg(avg(Stage::FrameAge), p99(Stage::FrameAge));
-    lines << QStringLiteral("decode %1 ms   GPU %2 ms   upscale %3 ms")
-        .arg(avg(Stage::Decode), avg(Stage::GpuFrame), avg(Stage::GpuUpscale));
+    lines << QStringLiteral("pipeline    decode %1 | handoff %2 | render wait %3 | render %4 | present %5 ms")
+        .arg(avg(Stage::Decode), avg(Stage::Handoff), avg(Stage::RenderWait), avg(Stage::RenderCpu), avg(Stage::Present));
+    lines << QStringLiteral("GPU         frame %1 ms   upscale %2 ms").arg(avg(Stage::GpuFrame), avg(Stage::GpuUpscale));
     if (session) {
         lines << QStringLiteral("network     %1 Mbps   loss %2%   frames lost %3   dropped %4")
             .arg(session->GetMeasuredBitrate(), 0, 'f', 1)
@@ -6835,6 +6838,10 @@ void QmlMainWindow::render()
             direct_frame = {};
         }
         if (incoming) {
+            const qint64 handoff_us = direct_frame_handoff_us.load(std::memory_order_acquire);
+            const qint64 taken_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+            if (handoff_us > 0 && taken_us >= handoff_us)
+                LatencyHud::instance().addSample(LatencyHud::Stage::RenderWait, taken_us - handoff_us);
             pl_unmap_avframe(placeboGpu(), &direct_frame);
             direct_frame = {};
             pl_avframe_params avparams = {};

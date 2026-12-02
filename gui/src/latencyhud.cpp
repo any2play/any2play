@@ -38,6 +38,8 @@ struct StageNames {
 constexpr StageNames stage_names[] = {
     {"frame age", "frame_age"},
     {"decode", "decode"},
+    {"handoff", "handoff"},
+    {"render wait", "render_wait"},
     {"arrival gap", "arrival_gap"},
     {"present gap", "present_gap"},
     {"GPU frame", "gpu_frame"},
@@ -181,7 +183,7 @@ void LatencyHud::logHitch(qint64 present_gap_us, qint64 frame_age_us)
     };
     qInfo().noquote() << QStringLiteral(
         "[any2play] hitch present_gap=%1 expected=%2 frame_age=%3 arrival_gap=%4 decode=%5 "
-        "render_cpu=%6 acquire_wait=%7 submit=%8 present=%9 gpu_frame=%10 (ms)")
+        "render_cpu=%6 acquire_wait=%7 submit=%8 present=%9 gpu_frame=%10 handoff=%11 render_wait=%12 (ms)")
         .arg(present_gap_us / 1000.0, 0, 'f', 1)
         .arg(arrival_gap_ema_us.load(std::memory_order_relaxed) / 1000.0, 0, 'f', 1)
         .arg(frame_age_us / 1000.0, 0, 'f', 1)
@@ -191,7 +193,9 @@ void LatencyHud::logHitch(qint64 present_gap_us, qint64 frame_age_us)
         .arg(last_ms(Stage::AcquireWait), 0, 'f', 1)
         .arg(last_ms(Stage::Submit), 0, 'f', 1)
         .arg(last_ms(Stage::Present), 0, 'f', 1)
-        .arg(last_ms(Stage::GpuFrame), 0, 'f', 1);
+        .arg(last_ms(Stage::GpuFrame), 0, 'f', 1)
+        .arg(last_ms(Stage::Handoff), 0, 'f', 1)
+        .arg(last_ms(Stage::RenderWait), 0, 'f', 1);
 }
 
 void LatencyHud::beginRender()

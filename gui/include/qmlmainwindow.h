@@ -345,6 +345,8 @@ private:
     std::atomic<float> display_max_luma{0.0f};
     // Any2Play: in-frame performance panel (Ctrl+P or the stream menu).
     std::atomic<bool> perf_overlay_enabled{false};
+    // When the window received the pending direct-mapping frame (render wait).
+    std::atomic<qint64> direct_frame_handoff_us{0};
     PerfOverlay perf_overlay;          // render thread only
     QString perf_overlay_text;         // render thread only
     bool startup_warmup_preserve_next_session_change = false;
