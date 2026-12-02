@@ -2705,6 +2705,7 @@ QmlMainWindow::~QmlMainWindow()
         fclose(file);
     }
     pl_cache_destroy(&placebo_cache);
+    perf_overlay.destroy(placeboGpu());
     pl_queue_destroy(&placebo_queue);
     pl_renderer_destroy(&placebo_renderer);
     if (render_backend == RenderBackend::Vulkan) {
@@ -3585,6 +3586,74 @@ QString QmlMainWindow::latencyHudText() const
 {
     QMutexLocker locker(&latency_hud_mutex);
     return latency_hud_text;
+}
+
+void QmlMainWindow::togglePerformanceOverlay()
+{
+    const bool enabled = !perf_overlay_enabled.load(std::memory_order_relaxed);
+    perf_overlay_enabled.store(enabled, std::memory_order_relaxed);
+    if (settings)
+        settings->SetPerformanceOverlay(enabled);
+    emit performanceOverlayChanged();
+    // The launcher only redraws on scene changes; show or hide the panel now.
+    update();
+}
+
+QString QmlMainWindow::composePerfOverlayText(const LatencyHud::Snapshot &snapshot, const struct pl_frame *source,
+                                              const struct pl_swapchain_frame &output,
+                                              const struct pl_hook *upscale_hook) const
+{
+    using Stage = LatencyHud::Stage;
+    const double window_s = snapshot.window_us > 0 ? snapshot.window_us / 1000000.0 : 1.0;
+    const auto per_second = [&](Stage stage) { return snapshot[stage].count / window_s; };
+    const auto avg = [&](Stage stage) {
+        return snapshot[stage].count ? QString::number(snapshot[stage].avg_ms, 'f', 1) : QStringLiteral("-");
+    };
+    const auto p99 = [&](Stage stage) {
+        return snapshot[stage].count ? QString::number(snapshot[stage].p99_ms, 'f', 1) : QStringLiteral("-");
+    };
+
+    QString upscaler = QStringLiteral("libplacebo scaler");
+    if (upscale_hook && upscale_hook == fsr_hook)
+        upscaler = QStringLiteral("FSR 1");
+    else if (upscale_hook && upscale_hook == fsrcnnx_hook_8)
+        upscaler = QStringLiteral("FSRCNNX x2 8");
+    else if (upscale_hook && upscale_hook == fsrcnnx_hook_16)
+        upscaler = QStringLiteral("FSRCNNX x2 16");
+
+    const int source_w = source ? int(fabsf(pl_rect_w(source->crop))) : 0;
+    const int source_h = source ? int(fabsf(pl_rect_h(source->crop))) : 0;
+    const int output_w = output.fbo ? output.fbo->params.w : 0;
+    const int output_h = output.fbo ? output.fbo->params.h : 0;
+    const bool stream_hdr = source && pl_color_space_is_hdr(&source->color);
+    const int display_hdr = display_hdr_state.load(std::memory_order_acquire);
+    const QString color = !stream_hdr ? QStringLiteral("SDR")
+        : display_hdr == 1 ? QStringLiteral("HDR -> HDR display")
+        : QStringLiteral("HDR -> SDR (tone mapped)");
+
+    QStringList lines;
+    lines << QStringLiteral("Any2Play    %1x%2 -> %3x%4  %5")
+        .arg(source_w).arg(source_h).arg(output_w).arg(output_h).arg(upscaler);
+    lines << QStringLiteral("fps         stream %1   display %2")
+        .arg(per_second(Stage::ArrivalGap), 0, 'f', 1).arg(per_second(Stage::PresentGap), 0, 'f', 1);
+    lines << QStringLiteral("frame time  %1 ms avg   %2 ms p99").arg(avg(Stage::PresentGap), p99(Stage::PresentGap));
+    lines << QStringLiteral("latency     %1 ms avg   %2 ms p99  (arrival -> screen)")
+        .arg(avg(Stage::FrameAge), p99(Stage::FrameAge));
+    lines << QStringLiteral("decode %1 ms   GPU %2 ms   upscale %3 ms")
+        .arg(avg(Stage::Decode), avg(Stage::GpuFrame), avg(Stage::GpuUpscale));
+    if (session) {
+        lines << QStringLiteral("network     %1 Mbps   loss %2%   frames lost %3   dropped %4")
+            .arg(session->GetMeasuredBitrate(), 0, 'f', 1)
+            .arg(session->GetAveragePacketLoss() * 100.0, 0, 'f', 1)
+            .arg(session->GetFramesLost())
+            .arg(droppedFrames());
+    }
+    lines << QStringLiteral("mode        %1 | V-Sync %2 | %3")
+        .arg(settings && settings->GetDirectFrameMapping() ? QStringLiteral("Direct") : QStringLiteral("Frame Queue"))
+        .arg(present_vsync_enabled ? QStringLiteral("on") : QStringLiteral("off"))
+        .arg(color);
+    lines << QStringLiteral("Ctrl+P hides this panel");
+    return lines.join(QLatin1Char('\n'));
 }
 
 void QmlMainWindow::refreshDisplayHdrInfo()
@@ -4860,6 +4929,7 @@ void QmlMainWindow::doneOpenGLContextCurrent()
 void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
 {
     bypass_frame_queue = settings->GetDirectFrameMapping();
+    perf_overlay_enabled.store(settings->GetPerformanceOverlay(), std::memory_order_relaxed);
     render_backend = settings->GetRenderBackend();
     setSurfaceType(render_backend == RenderBackend::Vulkan ? QWindow::VulkanSurface : QWindow::OpenGLSurface);
     qparams = {};
@@ -7324,8 +7394,18 @@ void QmlMainWindow::render()
         .parts = &overlay_part,
         .num_parts = 1,
     };
-    target_frame.overlays = &overlay;
-    target_frame.num_overlays = 1;
+    // Any2Play: the performance panel goes under the Qt Quick UI, so an open
+    // stream menu still covers it.
+    struct pl_overlay target_overlays[2];
+    int num_target_overlays = 0;
+    if (perf_overlay_enabled.load(std::memory_order_relaxed)
+        && perf_overlay.update(placeboGpu(), perf_overlay_text.isEmpty()
+                                                 ? QStringLiteral("Any2Play    measuring...")
+                                                 : perf_overlay_text))
+        target_overlays[num_target_overlays++] = *perf_overlay.overlay();
+    target_overlays[num_target_overlays++] = overlay;
+    target_frame.overlays = target_overlays;
+    target_frame.num_overlays = num_target_overlays;
     if(target_prim)
     {
         target_frame.color.primaries = static_cast<pl_color_primaries>(target_prim);
@@ -7587,11 +7667,13 @@ void QmlMainWindow::render()
         latency_hud.endRender();
         QString hud_text;
         QString hud_log_line;
-        if (latency_hud.publish(render_after_us, &hud_text, &hud_log_line)) {
+        LatencyHud::Snapshot hud_snapshot;
+        if (latency_hud.publish(render_after_us, &hud_text, &hud_log_line, &hud_snapshot)) {
             {
                 QMutexLocker locker(&latency_hud_mutex);
                 latency_hud_text = hud_text;
             }
+            perf_overlay_text = composePerfOverlayText(hud_snapshot, hint_frame, sw_frame, fsrcnnx_hook);
             qCInfo(chiakiGui).noquote() << hud_log_line;
             emit latencyHudTextChanged();
         }
@@ -7641,6 +7723,9 @@ bool QmlMainWindow::handleShortcut(QKeyEvent *event)
     case Qt::Key_M:
         if (session)
             session->ToggleMute();
+        return true;
+    case Qt::Key_P:
+        togglePerformanceOverlay();
         return true;
     case Qt::Key_O:
         emit menuRequested();

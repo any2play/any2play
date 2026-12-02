@@ -725,7 +725,7 @@ Item {
                     if(Chiaki.window.videoPreset == ChiakiWindow.VideoPreset.Custom)
                         placeboSettingsButton;
                     else
-                        displaySettingsButton;
+                        performanceButton;
                 }
                 Keys.onReturnPressed: {
                     menuController.close();
@@ -742,11 +742,27 @@ Item {
                 checkable: false
                 onClicked: root.openPlaceboSettings()
                 KeyNavigation.left: displaySettingsButton
+                KeyNavigation.right: performanceButton
                 visible: Chiaki.window.videoPreset == ChiakiWindow.VideoPreset.Custom
                 Keys.onReturnPressed: {
                     menuController.close();
                     clicked();
                 }
+                Keys.onEscapePressed: menuController.close()
+            }
+
+            ToolButton {
+                id: performanceButton
+                text: qsTr("Performance")
+                padding: 10
+                checkable: true
+                checked: Chiaki.window.performanceOverlay
+                onToggled: {
+                    Chiaki.window.togglePerformanceOverlay();
+                    checked = Qt.binding(() => Chiaki.window.performanceOverlay);
+                }
+                KeyNavigation.left: placeboSettingsButton.visible ? placeboSettingsButton : displaySettingsButton
+                Keys.onReturnPressed: toggled()
                 Keys.onEscapePressed: menuController.close()
             }
             }

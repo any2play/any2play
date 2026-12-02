@@ -322,7 +322,7 @@ Window {
                 icon.source: "qrc:/icons/settings-20px.svg"
                 onClicked: streamMenuWindow.displaySettingsRequested()
                 KeyNavigation.left: customButton
-                KeyNavigation.right: Chiaki.window.videoPreset == ChiakiWindow.VideoPreset.Custom ? placeboSettingsButton : displaySettingsButton
+                KeyNavigation.right: Chiaki.window.videoPreset == ChiakiWindow.VideoPreset.Custom ? placeboSettingsButton : performanceButton
                 Keys.onReturnPressed: clicked()
                 Keys.onEscapePressed: streamMenuWindow.closeRequested()
             }
@@ -336,7 +336,23 @@ Window {
                 visible: Chiaki.window.videoPreset == ChiakiWindow.VideoPreset.Custom
                 onClicked: streamMenuWindow.placeboSettingsRequested()
                 KeyNavigation.left: displaySettingsButton
+                KeyNavigation.right: performanceButton
                 Keys.onReturnPressed: clicked()
+                Keys.onEscapePressed: streamMenuWindow.closeRequested()
+            }
+
+            ToolButton {
+                id: performanceButton
+                text: qsTr("Performance")
+                padding: 10
+                checkable: true
+                checked: Chiaki.window.performanceOverlay
+                onToggled: {
+                    Chiaki.window.togglePerformanceOverlay();
+                    checked = Qt.binding(() => Chiaki.window.performanceOverlay);
+                }
+                KeyNavigation.left: placeboSettingsButton.visible ? placeboSettingsButton : displaySettingsButton
+                Keys.onReturnPressed: toggled()
                 Keys.onEscapePressed: streamMenuWindow.closeRequested()
             }
         }

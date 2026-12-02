@@ -11,6 +11,7 @@ extern "C" {
 #include <libavutil/frame.h>
 }
 
+#include <QDebug>
 #include <QMutexLocker>
 #include <QStringList>
 
@@ -116,8 +117,15 @@ void LatencyHud::noteFrameArrival(quint64 arrival_us, quint64 decoded_us)
     if (arrival_us == 0 || decoded_us < arrival_us)
         return;
     addSample(Stage::Decode, static_cast<qint64>(decoded_us - arrival_us));
-    if (last_arrival_us > 0 && arrival_us > last_arrival_us)
-        addSample(Stage::ArrivalGap, static_cast<qint64>(arrival_us - last_arrival_us));
+    if (last_arrival_us > 0 && arrival_us > last_arrival_us) {
+        const qint64 gap_us = static_cast<qint64>(arrival_us - last_arrival_us);
+        addSample(Stage::ArrivalGap, gap_us);
+        // Outliers (stalls, bursts) barely move the expected interval.
+        const qint64 ema_us = arrival_gap_ema_us.load(std::memory_order_relaxed);
+        const qint64 clamped_us = ema_us > 0 ? std::min(gap_us, 2 * ema_us) : gap_us;
+        arrival_gap_ema_us.store(ema_us > 0 ? ema_us + (clamped_us - ema_us) / 16 : gap_us,
+                                 std::memory_order_relaxed);
+    }
     last_arrival_us = arrival_us;
 }
 
@@ -125,6 +133,7 @@ void LatencyHud::addSample(Stage stage, qint64 delta_us)
 {
     if (delta_us < 0)
         return;
+    last_sample_us[static_cast<size_t>(stage)].store(delta_us, std::memory_order_relaxed);
     QMutexLocker locker(&mutex);
     QVector<qint64> &stage_samples = samples[static_cast<size_t>(stage)];
     if (stage_samples.size() < max_samples_per_stage)
@@ -135,25 +144,54 @@ void LatencyHud::addLabeledSample(const char *label, qint64 delta_us)
 {
     if (!label)
         return;
+    for (const LabelRoute &route : label_routes) {
+        if (std::strcmp(label, route.label) == 0) {
+            addSample(route.stage, delta_us);
+            break;
+        }
+    }
     if (std::strcmp(label, "swap_call") == 0) {
         // The present that shows the last rendered frame just returned. Count a
         // frame's age only on its first present; repeats would inflate it.
         const quint64 arrival_us = rendered_arrival_us.load(std::memory_order_relaxed);
         if (arrival_us > 0 && presented_arrival_us.exchange(arrival_us, std::memory_order_relaxed) != arrival_us) {
             const quint64 now_us = chiaki_time_now_monotonic_us();
-            if (now_us >= arrival_us)
-                addSample(Stage::FrameAge, static_cast<qint64>(now_us - arrival_us));
+            const qint64 frame_age_us = now_us >= arrival_us ? static_cast<qint64>(now_us - arrival_us) : -1;
+            if (frame_age_us >= 0)
+                addSample(Stage::FrameAge, frame_age_us);
             const quint64 previous_present_us = last_present_us.exchange(now_us, std::memory_order_relaxed);
-            if (previous_present_us > 0 && now_us > previous_present_us)
-                addSample(Stage::PresentGap, static_cast<qint64>(now_us - previous_present_us));
+            if (previous_present_us > 0 && now_us > previous_present_us) {
+                const qint64 present_gap_us = static_cast<qint64>(now_us - previous_present_us);
+                addSample(Stage::PresentGap, present_gap_us);
+                const qint64 expected_us = arrival_gap_ema_us.load(std::memory_order_relaxed);
+                if (expected_us > 0 && present_gap_us > expected_us * 7 / 4)
+                    logHitch(present_gap_us, frame_age_us);
+            }
         }
     }
-    for (const LabelRoute &route : label_routes) {
-        if (std::strcmp(label, route.label) == 0) {
-            addSample(route.stage, delta_us);
-            return;
-        }
-    }
+}
+
+void LatencyHud::logHitch(qint64 present_gap_us, qint64 frame_age_us)
+{
+    // A frame stayed on screen for more than ~1.75 expected intervals. Report the
+    // latest sample of every stage: a normal arrival gap with a long frame age
+    // points at the client, a long arrival gap at the console or network.
+    const auto last_ms = [this](Stage stage) {
+        return last_sample_us[static_cast<size_t>(stage)].load(std::memory_order_relaxed) / 1000.0;
+    };
+    qInfo().noquote() << QStringLiteral(
+        "[any2play] hitch present_gap=%1 expected=%2 frame_age=%3 arrival_gap=%4 decode=%5 "
+        "render_cpu=%6 acquire_wait=%7 submit=%8 present=%9 gpu_frame=%10 (ms)")
+        .arg(present_gap_us / 1000.0, 0, 'f', 1)
+        .arg(arrival_gap_ema_us.load(std::memory_order_relaxed) / 1000.0, 0, 'f', 1)
+        .arg(frame_age_us / 1000.0, 0, 'f', 1)
+        .arg(last_ms(Stage::ArrivalGap), 0, 'f', 1)
+        .arg(last_ms(Stage::Decode), 0, 'f', 1)
+        .arg(last_ms(Stage::RenderCpu), 0, 'f', 1)
+        .arg(last_ms(Stage::AcquireWait), 0, 'f', 1)
+        .arg(last_ms(Stage::Submit), 0, 'f', 1)
+        .arg(last_ms(Stage::Present), 0, 'f', 1)
+        .arg(last_ms(Stage::GpuFrame), 0, 'f', 1);
 }
 
 void LatencyHud::beginRender()
@@ -191,7 +229,7 @@ LatencyHud::Summary LatencyHud::summarize(QVector<qint64> &samples_us)
     return summary;
 }
 
-bool LatencyHud::publish(qint64 now_us, QString *hud_text, QString *log_line)
+bool LatencyHud::publish(qint64 now_us, QString *hud_text, QString *log_line, Snapshot *snapshot)
 {
     std::array<QVector<qint64>, static_cast<size_t>(Stage::Count)> window;
     qint64 window_length_us = 0;
@@ -212,6 +250,8 @@ bool LatencyHud::publish(qint64 now_us, QString *hud_text, QString *log_line)
     QStringList log_parts;
     for (size_t i = 0; i < window.size(); i++) {
         const Summary summary = summarize(window[i]);
+        if (snapshot)
+            snapshot->stages[i] = summary;
         if (summary.count == 0)
             continue;
         hud_lines << QStringLiteral("%1 %2 / %3")
@@ -227,6 +267,8 @@ bool LatencyHud::publish(qint64 now_us, QString *hud_text, QString *log_line)
     }
     if (hud_lines.isEmpty())
         return false;
+    if (snapshot)
+        snapshot->window_us = window_length_us;
 
     if (hud_text) {
         const QString header = QStringLiteral("%1 %2 / %3")

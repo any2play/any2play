@@ -48,6 +48,8 @@ set(SOURCE_FILES
 	src/latencyhud.cpp
 	include/displayhdr.h
 	src/displayhdr.cpp
+	include/perfoverlay.h
+	src/perfoverlay.cpp
 	include/qmlbackend.h
 	src/qmlbackend.cpp
 	include/qmlcontroller.h

@@ -2,6 +2,8 @@
 
 #include "streamsession.h"
 #include "settings.h"
+#include "latencyhud.h"
+#include "perfoverlay.h"
 
 #include <QMutex>
 #include <QAtomicInteger>
@@ -68,6 +70,7 @@ class QmlMainWindow : public QWindow
     Q_PROPERTY(double queueDepthAverage READ queueDepthAverage NOTIFY queueDepthAverageChanged)
     Q_PROPERTY(double pendingFrameAge READ pendingFrameAge NOTIFY pendingFrameAgeChanged)
     Q_PROPERTY(QString latencyHudText READ latencyHudText NOTIFY latencyHudTextChanged)
+    Q_PROPERTY(bool performanceOverlay READ performanceOverlay NOTIFY performanceOverlayChanged)
 
 public:
     enum class UpdateRequestReason {
@@ -129,6 +132,8 @@ public:
     double queueDepthAverage() const;
     double pendingFrameAge() const;
     QString latencyHudText() const;
+    bool performanceOverlay() const { return perf_overlay_enabled.load(std::memory_order_relaxed); }
+    Q_INVOKABLE void togglePerformanceOverlay();
     QString describePlaceboDiscardReason(qint64 now_us) const;
 
     bool amdCard() const;
@@ -183,6 +188,7 @@ signals:
     void queueDepthAverageChanged();
     void pendingFrameAgeChanged();
     void latencyHudTextChanged();
+    void performanceOverlayChanged();
     void loadingTransitionCompleteChanged();
     void statsOverlayActiveChanged();
 
@@ -206,6 +212,8 @@ private:
     void updateStatsOverlayGeometry();
     QRect launcherGeometry() const;
     void refreshDisplayHdrInfo();
+    QString composePerfOverlayText(const LatencyHud::Snapshot &snapshot, const struct pl_frame *source,
+                                   const struct pl_swapchain_frame &output, const struct pl_hook *upscale_hook) const;
     bool statsOverlayActive() const { return stats_overlay_visible; }
     void armQuickNeedSync(const char *reason);
     void scheduleRenderIfBacklog(UpdateRequestReason reason = UpdateRequestReason::PendingFrame);
@@ -335,6 +343,10 @@ private:
     // when a session starts. -1 unknown, 0 SDR, 1 HDR.
     std::atomic<int> display_hdr_state{-1};
     std::atomic<float> display_max_luma{0.0f};
+    // Any2Play: in-frame performance panel (Ctrl+P or the stream menu).
+    std::atomic<bool> perf_overlay_enabled{false};
+    PerfOverlay perf_overlay;          // render thread only
+    QString perf_overlay_text;         // render thread only
     bool startup_warmup_preserve_next_session_change = false;
 
     pl_cache placebo_cache = {};

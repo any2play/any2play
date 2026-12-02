@@ -267,6 +267,9 @@ class Settings : public QObject
 		bool GetHideCursor() const				{ return settings.value("settings/hide_cursor", true).toBool(); }
 		void SetHideCursor(bool enabled)		{ settings.setValue("settings/hide_cursor", enabled); }
 
+		bool GetPerformanceOverlay() const		{ return settings.value("settings/performance_overlay", false).toBool(); }
+		void SetPerformanceOverlay(bool enabled)	{ settings.setValue("settings/performance_overlay", enabled); }
+
 		RumbleHapticsIntensity GetRumbleHapticsIntensity() const;
 		void SetRumbleHapticsIntensity(RumbleHapticsIntensity intensity);
 

@@ -64,19 +64,26 @@ public:
     void beginRender();
     void endRender();
 
-    // Closes the current window once it is at least a second old. Returns false
-    // while the window is still open or when it had no samples.
-    bool publish(qint64 now_us, QString *hud_text, QString *log_line);
-    void reset();
-
-private:
     struct Summary {
         int count = 0;
         double avg_ms = 0.0;
         double p99_ms = 0.0;
         double max_ms = 0.0;
     };
+    struct Snapshot {
+        std::array<Summary, static_cast<size_t>(Stage::Count)> stages;
+        qint64 window_us = 0;
+        const Summary &operator[](Stage stage) const { return stages[static_cast<size_t>(stage)]; }
+    };
+
+    // Closes the current window once it is at least a second old. Returns false
+    // while the window is still open or when it had no samples.
+    bool publish(qint64 now_us, QString *hud_text, QString *log_line, Snapshot *snapshot = nullptr);
+    void reset();
+
+private:
     static Summary summarize(QVector<qint64> &samples_us);
+    void logHitch(qint64 present_gap_us, qint64 frame_age_us);
 
     QMutex mutex;
     std::array<QVector<qint64>, static_cast<size_t>(Stage::Count)> samples;
@@ -94,6 +101,10 @@ private:
     std::atomic<quint64> last_present_us{0};
     // Frame-delivery thread only.
     quint64 last_arrival_us = 0;
+    // Smoothed arrival gap, the expected frame interval for hitch detection.
+    std::atomic<qint64> arrival_gap_ema_us{0};
+    // Latest sample of each stage, reported with a hitch.
+    std::array<std::atomic<qint64>, static_cast<size_t>(Stage::Count)> last_sample_us{};
 };
 
 #endif // CHIAKI_LATENCYHUD_H
