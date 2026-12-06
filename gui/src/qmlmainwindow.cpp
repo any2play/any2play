@@ -7387,8 +7387,14 @@ void QmlMainWindow::render()
             vulkan_deferred_swap_enabled &&
             deferred_swap_thread &&
             deferred_present_in_flight.loadAcquire() == 0;
+        // Any2Play: Direct Mapping presents each frame as soon as it is rendered
+        // (or when the frame pacer asks). Holding presents to a fixed interval on
+        // the PC clock drifts against the console's clock: it added 0-1 frame of
+        // latency and skipped a frame each time the two clocks slipped past
+        // each other.
+        const bool present_throttle = !bypass_frame_queue;
         if (!use_deferred_swap) {
-            if (present) {
+            if (present && present_throttle) {
                 const double pace_multiplier = pending_overflow_waiting
                     ? 0.80
                     : (present_backpressure_active.loadAcquire() != 0 ? 0.90 : 1.0);
@@ -7407,7 +7413,9 @@ void QmlMainWindow::render()
                                                             pending_frame_waiting,
                                                             pending_overflow_waiting,
                                                             present_interval_us,
-                                                            static_cast<qint64>(qMax(1.0, present_submit_interval_s * 1000000.0) + 0.5));
+                                                            present_throttle
+                                                                ? static_cast<qint64>(qMax(1.0, present_submit_interval_s * 1000000.0) + 0.5)
+                                                                : 0);
             if (async_enqueued) {
                 async_present_completion = true;
                 present_complete_us = submit_ready_us;
