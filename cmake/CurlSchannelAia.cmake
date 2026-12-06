@@ -9,15 +9,26 @@ foreach(_input include/curl/curl.h lib/vtls/schannel_verify.c)
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/curl/${_input}"
         "${CHIAKI_CURL_SOURCE_DIR}/${_input}" COPYONLY)
 endforeach()
-execute_process(COMMAND "${GIT_EXECUTABLE}" apply --unsafe-paths
+# Inside a work tree (a build directory within the checkout) git apply skips
+# paths outside the current directory and still succeeds; an invalid GIT_DIR
+# makes it work as a plain patch tool.
+set(_aia_git "${CMAKE_COMMAND}" -E env "GIT_DIR=${CMAKE_CURRENT_BINARY_DIR}/curl-patch-no-git"
+    "${GIT_EXECUTABLE}")
+execute_process(COMMAND ${_aia_git} apply --unsafe-paths
     "--directory=${CHIAKI_CURL_SOURCE_DIR}" --check "${_aia_patch}"
     RESULT_VARIABLE _can_apply)
 if(NOT _can_apply EQUAL 0)
-    message(FATAL_ERROR "Bundled curl does not match the Schannel AIA patch")
+    message(FATAL_ERROR "Bundled curl does not match the Schannel AIA patch "
+        "(a CRLF checkout of third-party/curl also prevents it)")
 endif()
-execute_process(COMMAND "${GIT_EXECUTABLE}" apply --unsafe-paths
+execute_process(COMMAND ${_aia_git} apply --unsafe-paths
     "--directory=${CHIAKI_CURL_SOURCE_DIR}" "${_aia_patch}"
     RESULT_VARIABLE _apply_result)
 if(NOT _apply_result EQUAL 0)
     message(FATAL_ERROR "Failed to apply the Schannel AIA patch")
+endif()
+file(STRINGS "${CHIAKI_CURL_SOURCE_DIR}/include/curl/curl.h" _aia_define
+    REGEX "define CURLSSLOPT_SCHANNEL_AIA")
+if(NOT _aia_define)
+    message(FATAL_ERROR "The Schannel AIA patch reported success but was not applied")
 endif()
